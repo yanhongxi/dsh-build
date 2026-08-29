@@ -33,6 +33,9 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       skipped: ${{ steps.resolve.outputs.skipped }}
     steps:
+      # 先拉取本仓库代码（Dockerfile、README 等），构建依赖它们
+      - uses: actions/checkout@v4
+
       - name: 解析上游最新 tag
         id: resolve
         run: |

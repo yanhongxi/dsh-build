@@ -1,0 +1,92 @@
+# 参考 smanx/docker-build 的 projects.yml 模式：
+# 定时/手动触发 → 读取上游最新 tag → 检查 GHCR 是否已有该 tag（docker manifest inspect）
+# → 没有则 buildx 多平台构建并推送到本仓库 GHCR，tag 与 latest 一起打。
+#
+# 只需 GitHub 授权（仓库自带 GITHUB_TOKEN 推送 GHCR），无需 DockerHub 等额外密钥。
+
+name: build deepseek-harness
+
+on:
+  schedule:
+    # 每 6 小时检查一次上游 tag（可自行改频率）
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: '手动指定上游 tag（留空 = 自动取最新）'
+        required: false
+        default: ''
+
+env:
+  # 上游仓库（watch tags）
+  UPSTREAM_REPO: deepseek-ai/deepseek-harness
+  # 目标 GHCR 镜像名（本仓库所属账号）
+  GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/deepseek-harness
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # 允许推送 GHCR
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      skipped: ${{ steps.resolve.outputs.skipped }}
+    steps:
+      - name: 解析上游最新 tag
+        id: resolve
+        run: |
+          MANUAL="${{ inputs.upstream_tag }}"
+          if [ -n "$MANUAL" ]; then
+            TAG="$MANUAL"
+            echo "使用手动指定 tag: $TAG"
+          else
+            # 从 GitHub API 取最新 tag
+            LATEST=$(curl -fsSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+              "https://api.github.com/repos/${UPSTREAM_REPO}/tags?per_page=1" \
+              | jq -r '.[0].name // empty')
+            if [ -z "$LATEST" ]; then
+              echo "❌ 获取上游 tag 失败，跳过"
+              echo "skipped=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            TAG="$LATEST"
+            echo "上游最新 tag: $TAG"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          # 检查 GHCR 是否已存在该 tag 的镜像（存在则跳过，避免重复构建）
+          if docker manifest inspect "${GHCR_IMAGE}:${TAG}" >/dev/null 2>&1; then
+            echo "✅ ${GHCR_IMAGE}:${TAG} 已存在，跳过"
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "新 tag，开始构建"
+            echo "skipped=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        if: steps.resolve.outputs.skipped == 'false'
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        if: steps.resolve.outputs.skipped == 'false'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 构建并推送（amd64 + arm64）
+        if: steps.resolve.outputs.skipped == 'false'
+        run: |
+          TAG="${{ steps.resolve.outputs.tag }}"
+          # 上游 tag 是 dsh-vX.Y.Z 形态，剥离前缀得到 npm 版本号（无前缀则原样）
+          VER="${TAG#dsh-v}"
+          echo "镜像版本: $VER (上游 tag: $TAG)"
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg DSH_VERSION="$VER" \
+            -t "${GHCR_IMAGE}:${TAG}" \
+            -t "${GHCR_IMAGE}:latest" \
+            --push \
+            .

@@ -33,9 +33,21 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /usr/local/lib/node_modules /usr/local/lib/node_modules
-COPY --from=build /usr/local/bin/dsh /usr/local/bin/dsh
+
+# 关键修复：构建阶段里 /usr/local/bin/dsh 是 npm -g 创建的「符号链接」
+# （指向 ../lib/node_modules/@deepseek-ai/dsh/lib/bin.js）。
+# Docker 的 COPY 会跟随符号链接、把内容复制成普通文件，导致 Node 解析
+# import 时以 /usr/local/bin/ 为基准，找不到 @deepseek-ai/dsh-app-boot
+# （报 ERR_MODULE_NOT_FOUND: Cannot find package '@deepseek-ai/dsh-app-boot'
+#   imported from /usr/local/bin/dsh）。
+# 因此这里不 COPY 该文件，而是按 npm 全局安装的布局重建符号链接。
+RUN ln -s ../lib/node_modules/@deepseek-ai/dsh/lib/bin.js /usr/local/bin/dsh
 
 ENV PATH=/usr/local/bin:$PATH
+
+# 构建期冒烟测试：bin 链接/依赖解析一旦损坏，镜像构建直接失败，
+# 坏镜像不会被推送到 GHCR（替代此前“构建成功但运行报错”的情况）。
+RUN dsh --help >/dev/null && echo ">>> dsh smoke test OK"
 
 WORKDIR /workspace
 

@@ -8,8 +8,8 @@ name: build deepseek-harness
 
 on:
   schedule:
-    # 每 6 小时检查一次上游 tag（可自行改频率）
-    - cron: '0 */6 * * *'
+    # 每 12 小时检查一次上游 tag
+    - cron: '0 */12 * * *'
   workflow_dispatch:
     inputs:
       upstream_tag:
